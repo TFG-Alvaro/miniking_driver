@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from datetime import datetime
 import itertools
 import os
 import signal
@@ -11,7 +12,7 @@ def main():
     rospack = rospkg.RosPack()
     pkg_path = rospack.get_path('miniking_driver')
     yaml_path = os.path.join(pkg_path, 'config', 'sonar_params.yaml')
-    bags_dir = os.path.join(pkg_path, 'bags')
+    bags_dir = os.path.join(pkg_path, 'bags', datetime.now().strftime('%Y-%m-%d_%H-%M-%S'))
     os.makedirs(bags_dir, exist_ok=True)
 
     # Arrays de parámetros clave para detección de objetos en el fondo de la piscina
