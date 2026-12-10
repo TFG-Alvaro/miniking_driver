@@ -15,22 +15,40 @@ def main():
     bags_dir = os.path.join(pkg_path, 'bags', datetime.now().strftime('%Y-%m-%d_%H-%M-%S'))
     os.makedirs(bags_dir, exist_ok=True)
 
-    # Arrays de parámetros clave para detección de objetos en el fondo de la piscina
-    gains = [35, 50, 65]             # Sensibilidad frente a rebotes del suelo
-    ranges = [2, 5]                  # Escala en metros (2 m = máximo detalle radial)
-    resolutions = ["Medium", "High"] # Paso angular (velocidad vs nitidez del objeto)
-    ad_lows = [20, 45]               # Umbral mínimo para limpiar ruido de reverberación
-    duracion_ensayo = 15             # Segundos de grabación rosbag por ensayo
+    # Arrays de parámetros clave para detección de objetos en piscina
+    gains = [20, 35, 50, 65, 80]              # Ganancia (%)
+    ad_lows = [15, 30, 45, 60]                # Umbral mínimo de ruido
+    ad_spans = [100, 160, 220]                # Contraste / rango dinámico
+    resolutions = ["Low", "Medium", "High"]   # Paso angular (incluye Low)
+    bins_list = [200, 300, 400]               # Resolución radial (muestras)
+    ranges = [3, 5]                           # Escala en metros
+
+    # Tiempos por resolución con margen de 1.5x para asegurar 120° completos
+    # imaginando que empieza en -59º, va a 60º y vuelve a -60º (1.5x)
+    tiempos_por_res = {
+        "Low": 6,
+        "Medium": 10,
+        "High": 16,
+    }
 
     with open(yaml_path, 'r') as f:
         base_params = yaml.safe_load(f)
 
-    combinaciones = list(itertools.product(gains, ranges, resolutions, ad_lows))
+    combinaciones = list(itertools.product(
+        gains, ad_lows, ad_spans, resolutions, bins_list, ranges
+    ))
     total = len(combinaciones)
-    print(f"=== INICIANDO CAMPAÑA PISCINA (SONAR BOCA ABAJO): {total} ENSAYOS ===")
+    print(f"=== INICIANDO CAMPAÑA COMPLETA PISCINA: {total} ENSAYOS ===")
 
-    for idx, (gain, rng, res, ad_low) in enumerate(combinaciones, start=1):
-        nombre_ensayo = f"piscina_{idx:02d}_g{gain}_r{rng}_{res}_ad{ad_low}"
+    for idx, (gain, ad_low, ad_span, res, n_bins, rng) in enumerate(combinaciones, start=1):
+        if idx < 0:
+            continue
+
+        duracion_ensayo = tiempos_por_res.get(res, 16) #tiempo respaldo comando invalido = tiempo maximo (modificar en caso de usar Ultimate)
+        nombre_ensayo = (
+            f"piscina_{idx:04d}_g{gain}_low{ad_low}_sp{ad_span}_"
+            f"{res}_b{n_bins}_r{rng}"
+        )
         bag_file = os.path.join(bags_dir, f"{nombre_ensayo}.bag")
 
         # 1. Actualizar parámetros en sonar_params.yaml
@@ -38,10 +56,14 @@ def main():
         params['ensayo'] = nombre_ensayo
         params['duracion'] = 0
         params['gain'] = gain
-        params['range_scale'] = rng
-        params['resolution'] = res
         params['ad_low'] = ad_low
-        params['inverted'] = True  # Montaje boca abajo apuntando al fondo
+        params['ad_span'] = ad_span
+        params['resolution'] = res
+        params['bins'] = n_bins
+        params['range_scale'] = rng
+        params['left_lim_deg'] = -60.0
+        params['right_lim_deg'] = 60.0
+        params['inverted'] = False  # Cambia a True si pones el sonar boca abajo
 
         with open(yaml_path, 'w') as f:
             yaml.safe_dump(params, f, default_flow_style=False)
