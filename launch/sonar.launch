@@ -1,4 +1,6 @@
 <launch>
+
+    <!-- Argumentos de entrada -->
     <arg name="rviz" default="true" />
     <arg name="record_bag" default="false" />
     <arg name="bag_prefix" default="ensayo" />
@@ -7,7 +9,7 @@
     <node pkg="tf" type="static_transform_publisher" name="sonar_tf_broadcaster" 
           args="0 0 0 0 0 0 map sonar_link 100" />
 
-    <!-- 2. Nodo driver C++ del Tritech MiniKing -->
+    <!-- 2. Nodo driver C++ del sonar -->
     <node pkg="miniking_driver" type="miniking_driver_node" name="miniking_driver_node" output="screen">
         <rosparam command="load" file="$(find miniking_driver)/config/sonar_params.yaml" />
     </node>

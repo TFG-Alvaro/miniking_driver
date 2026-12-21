@@ -15,7 +15,7 @@ def main():
     bags_dir = os.path.join(pkg_path, 'bags', datetime.now().strftime('%Y-%m-%d_%H-%M-%S'))
     os.makedirs(bags_dir, exist_ok=True)
 
-    # Arrays de parámetros clave para detección de objetos en piscina
+    # Arrays de parámetros seleccionados para detección de objetos en piscina
     gains = [20, 35, 50, 65, 80]              # Ganancia (%)
     ad_lows = [15, 30, 45, 60]                # Umbral mínimo de ruido
     ad_spans = [100, 160, 220]                # Contraste / rango dinámico
@@ -63,10 +63,10 @@ def main():
         params['range_scale'] = rng
         params['left_lim_deg'] = -60.0
         params['right_lim_deg'] = 60.0
-        params['inverted'] = False  # Cambia a True si pones el sonar boca abajo
+        params['inverted'] = False  # False: asume angulos en sentido antihorario, true en sentido horario
 
         with open(yaml_path, 'w') as f:
-            yaml.safe_dump(params, f, default_flow_style=False)
+            yaml.safe_dump(params, f, default_flow_style=False)#cojo los valores de params lo borro dejando el espacio vacio, pongo los nuevos y guardo
 
         print(f"\n[{idx}/{total}] Lanzando {nombre_ensayo} ({duracion_ensayo} s)...")
 
@@ -75,9 +75,9 @@ def main():
             "roslaunch", "miniking_driver", "sonar.launch",
             "rviz:=false",
             "record_bag:=true",
-            f"bag_prefix:={nombre_ensayo}"
+            f"bag_prefix:={os.path.join(os.path.basename(bags_dir), nombre_ensayo)}"
         ]
-        proceso = subprocess.Popen(cmd, preexec_fn=os.setsid)
+        proceso = subprocess.Popen(cmd, preexec_fn=os.setsid)#con la funcion popen puedo ejecutar roslaunch en segundo plano, permitiendio detenerla con  killpg(SIGINT)
 
         try:
             time.sleep(duracion_ensayo)
@@ -97,3 +97,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
