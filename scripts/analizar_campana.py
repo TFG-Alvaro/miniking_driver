@@ -177,7 +177,7 @@ def main():
     columnas = [ #lista de texto con los titulos que pondré
         "idx", "archivo", "gain", "ad_low", "ad_span", "resolution", "bins", "range_scale",
         "barrido_id", "duracion_s", "cobertura_ang_deg",
-        "n_scans", "ecos_totales", "ruido_fondo_ecos", "ruido_fondo_inten_media"
+        "n_scans", "ecos_totales", "ruido_fondo_ecos", "ruido_fondo_mediana", "ruido_fondo_p95"
     ]
     for nombre_obj in OBJETOS_GT:
         columnas.extend([ #si hay GT añade 6 mas (ej barra-F_detectado, barraF_n_ecos...)
@@ -251,7 +251,9 @@ def main():
                 # Ruido residual fuera de los objetos (falsos positivos en el agua)
                 int_ruido = ib[~mascara_objetos]
                 ruido_ecos = int(len(int_ruido))
-                ruido_med = round(float(np.mean(int_ruido)), 2) if ruido_ecos > 0 else 0.0
+                # Con la media se disoara si hay un eco muy fuerte, para ello usamos la mediana para el nivel real de ruido de fondo, y el percentil mide cómo de altos son los picos
+                ruido_mediana = round(float(np.median(int_ruido)), 2) if ruido_ecos > 0 else 0.0
+                ruido_p95 = round(float(np.percentile(int_ruido, 95)), 2) if ruido_ecos > 0 else 0.0
 
                 fila = {
                     "idx": int(meta["idx"]),
@@ -268,12 +270,13 @@ def main():
                     "n_scans": info["n_scans"],
                     "ecos_totales": ecos_totales,
                     "ruido_fondo_ecos": ruido_ecos,
-                    "ruido_fondo_inten_media": ruido_med,
+                    "ruido_fondo_mediana": ruido_mediana,
+                    "ruido_fondo_p95":ruido_p95
                 }
 
                 for nombre_obj in OBJETOS_GT:
                     n_obj, int_max, int_med, err_pos = metricas_obj[nombre_obj]
-                    snr = round(int_max / (ruido_med + 1.0), 2) if n_obj > 0 else 0.0
+                    snr = round(int_max / (ruido_mediana + 1.0), 2) if n_obj > 0 else 0.0
                     fila[f"{nombre_obj}_detectado"] = 1 if n_obj >= MIN_ECOS_POR_BARRIDO else 0
                     fila[f"{nombre_obj}_n_ecos"] = n_obj
                     fila[f"{nombre_obj}_inten_max"] = int_max
