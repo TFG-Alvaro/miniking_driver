@@ -90,12 +90,22 @@ def procesar_un_bag(ruta_bag, zona_preparada):
     #Abro .bag, válido laser/scan, deserializo distancia, angulo e intensidad Numpy, filtro valido, zip para coger 123 de cada bin, lo a posicion con sonar a piscina append lo pone al final de la lista para devolver todos.
     xs, ys, intens = [], [], []
     n_scans = 0
+    bids = [] #por cada punto valido anotamos el numero de barrido al que pertenece
+    info_barridos = {} # ficha donde guardo el resumen de cada barrido (t_ini,t_fin,n_scans,ang_min,ang_max)
+    t0 = None 
+    barrido_id = 0 # contador de barrido
+    sentido_prev = None # guardo direccion de barrido (+1 sube, -1 baja). Comparo con actual para ver si hay cambio
+    ang_prev = None # guardo angulo de mensaje anterior para restarlo al anterior y saber si hay cambio de direccion
 
     with AnyReader([ruta_bag]) as reader:
-        for conn, _, rawdata in reader.messages():
+        for conn, ts_ns, rawdata in reader.messages():
             if conn.topic != "/sonar/scan":
                 continue
             n_scans += 1
+            if t0 is None:
+                t0 = ts_ns
+            t_rel = (ts_ns - t0) * 1e-9 # marca el instante en que llega el mensaje pasado a segundos (x10⁻⁹)
+
             msg = reader.deserialize(rawdata, conn.msgtype)
             r = np.asarray(msg.ranges, dtype=np.float32)
             ang_deg = np.degrees(msg.angle_min + np.arange(len(r)) * msg.angle_increment)
@@ -105,6 +115,28 @@ def procesar_un_bag(ruta_bag, zona_preparada):
                 else np.ones_like(r)
             )
 
+            #detectamos cuando el sonar cambia de sentido
+            ang_centro = float(np.mean(ang_deg))#angulo centro y delta calculan angulo de mensaje actual y cuanto se ha movido respecto al anterior
+            if ang_prev is not None:
+                delta = ang_centro - ang_prev
+                if abs(delta) > 0.01: #ignoro miniruidos o mensaje repetido en el mismo angulo
+                    sentido_actual = 1 if delta > 0 else -1
+                    if sentido_prev is not None and sentido_actual != sentido_prev: #si antes va en un dirección y ahora en otra = nuevo barrido
+                        barrido_id += 1
+                    sentido_prev = sentido_actual
+            ang_prev = ang_centro
+            #creo ficha barrido con t_fin, numero scans y arco abarcado
+            if barrido_id not in info_barridos:
+                info_barridos[barrido_id] = {
+                    "t_ini": t_rel, "t_fin": t_rel, "n_scans": 0,
+                    "ang_min": ang_centro, "ang_max": ang_centro,
+            }
+            b = info_barridos[barrido_id]
+            b["t_fin"] = t_rel
+            b["n_scans"] += 1
+            b["ang_min"] = min(b["ang_min"], ang_centro)
+            b["ang_max"] = max(b["ang_max"], ang_centro)
+                        
             valido = (r > R_MIN_RINGING) & (r < R_MAX_UTIL) & np.isfinite(r) & (inten > UMBRAL_INTENSIDAD)
             for ri, ai, ii in zip(r[valido], ang_deg[valido], inten[valido]):
                 xp, yp = polar_a_piscina(float(ri), -float(ai), SONAR_X, SONAR_Y, YAW_DEG)
@@ -112,8 +144,16 @@ def procesar_un_bag(ruta_bag, zona_preparada):
                     xs.append(xp)
                     ys.append(yp)
                     intens.append(float(ii))
+                    bids.append(barrido_id)
 
-    return n_scans, np.array(xs), np.array(ys), np.array(intens)
+    return (
+    n_scans,
+    info_barridos,
+    np.array(bids, dtype=np.int32),
+    np.array(xs, dtype=np.float32),
+    np.array(ys, dtype=np.float32),
+    np.array(intens, dtype=np.float32),
+)
 
 
 # =============================================================================
@@ -136,10 +176,11 @@ def main():
     # Cabecera dinámica según los objetos definidos
     columnas = [ #lista de texto con los titulos que pondré
         "idx", "archivo", "gain", "ad_low", "ad_span", "resolution", "bins", "range_scale",
+        "barrido_id", "duracion_s", "cobertura_ang_deg",
         "n_scans", "ecos_totales", "ruido_fondo_ecos", "ruido_fondo_inten_media"
     ]
     for nombre_obj in OBJETOS_GT:
-        columnas.extend( #si hay GT añade 6 mas (ej barra-F_detectado, barraF_n_ecos...)
+        columnas.extend([ #si hay GT añade 6 mas (ej barra-F_detectado, barraF_n_ecos...)
             f"{nombre_obj}_detectado",
             f"{nombre_obj}_n_ecos",
             f"{nombre_obj}_inten_max",
@@ -162,69 +203,88 @@ def main():
                 continue
             meta = m.groupdict()
 
-            n_scans, xs, ys, intens = procesar_un_bag(ruta_bag, zona_preparada)
-            ecos_totales = len(intens)
+            n_scans, info_barridos, bids, xs, ys, intens = procesar_un_bag(ruta_bag, zona_preparada)
 
-            # Separar ecos asociados a cada objeto vs ruido residual en el agua
-            mascara_objetos = np.zeros(ecos_totales, dtype=bool)
-            metricas_obj = {}
+            # 1. Filtrar barridos completos (arco >= MIN_COBERTURA_ANG_DEG)
+            barridos_validos = [
+                bid for bid, info in info_barridos.items()
+                if (info["ang_max"] - info["ang_min"]) >= MIN_COBERTURA_ANG_DEG
+            ]
+            print(f"Barridos totales: {len(info_barridos)} | Válidos: {len(barridos_validos)}")
 
-            for nombre_obj, (ox, oy) in OBJETOS_GT.items():
-                if ecos_totales > 0:
-                    distancias = np.hypot(xs - ox, ys - oy)
+            for bid in barridos_validos:
+                mask = (bids == bid)
+                ecos_totales = int(np.sum(mask))
+                if ecos_totales < MIN_ECOS_POR_BARRIDO:
+                    continue
+
+                xb = xs[mask]
+                yb = ys[mask]
+                ib = intens[mask]
+                info = info_barridos[bid]
+                duracion_s = round(info["t_fin"] - info["t_ini"], 2)
+                cobertura_ang = round(info["ang_max"] - info["ang_min"], 1)
+
+                # Separar ecos asociados a cada objeto vs ruido residual en el agua
+                mascara_objetos = np.zeros(ecos_totales, dtype=bool)
+                metricas_obj = {}
+
+                for nombre_obj, (ox, oy) in OBJETOS_GT.items():
+                    distancias = np.hypot(xb - ox, yb - oy)
                     en_roi = distancias <= RADIO_ROI_OBJETO
-                else:
-                    en_roi = np.zeros(0, dtype=bool)
 
-                mascara_objetos |= en_roi
-                n_obj = int(np.sum(en_roi))
-                if n_obj > 0:
-                    int_obj = intens[en_roi]
-                    # Centroide ponderado por intensidad para estimar la posición detectada
-                    x_est = float(np.average(xs[en_roi], weights=int_obj))
-                    y_est = float(np.average(ys[en_roi], weights=int_obj))
-                    err_pos = round(float(np.hypot(x_est - ox, y_est - oy)), 4)
-                    int_max = round(float(np.max(int_obj)), 2)
-                    int_med = round(float(np.mean(int_obj)), 2)
-                else:
-                    err_pos, int_max, int_med = "", 0.0, 0.0
+                    mascara_objetos |= en_roi
+                    n_obj = int(np.sum(en_roi))
+                    if n_obj > 0:
+                        int_obj = ib[en_roi]
+                        # Centroide ponderado por intensidad para estimar la posición detectada
+                        x_est = float(np.average(xb[en_roi], weights=int_obj))
+                        y_est = float(np.average(yb[en_roi], weights=int_obj))
+                        err_pos = round(float(np.hypot(x_est - ox, y_est - oy)), 4)
+                        int_max = round(float(np.max(int_obj)), 2)
+                        int_med = round(float(np.mean(int_obj)), 2)
+                    else:
+                        err_pos, int_max, int_med = "", 0.0, 0.0
 
-                metricas_obj[nombre_obj] = (n_obj, int_max, int_med, err_pos)
+                    metricas_obj[nombre_obj] = (n_obj, int_max, int_med, err_pos)
 
-            # Ruido residual fuera de los objetos (falsos positivos en el agua)
-            int_ruido = intens[~mascara_objetos] if ecos_totales > 0 else np.array([])
-            ruido_ecos = int(len(int_ruido))
-            ruido_med = round(float(np.mean(int_ruido)), 2) if ruido_ecos > 0 else 0.0
+                # Ruido residual fuera de los objetos (falsos positivos en el agua)
+                int_ruido = ib[~mascara_objetos]
+                ruido_ecos = int(len(int_ruido))
+                ruido_med = round(float(np.mean(int_ruido)), 2) if ruido_ecos > 0 else 0.0
 
-            fila = {
-                "idx": int(meta["idx"]),
-                "archivo": ruta_bag.name,
-                "gain": int(meta["gain"]),
-                "ad_low": int(meta["ad_low"]),
-                "ad_span": int(meta["ad_span"]),
-                "resolution": meta["res"],
-                "bins": int(meta["bins"]),
-                "range_scale": int(meta["range"]),
-                "n_scans": n_scans,
-                "ecos_totales": ecos_totales,
-                "ruido_fondo_ecos": ruido_ecos,
-                "ruido_fondo_inten_media": ruido_med,
-            }
+                fila = {
+                    "idx": int(meta["idx"]),
+                    "archivo": ruta_bag.name,
+                    "gain": int(meta["gain"]),
+                    "ad_low": int(meta["ad_low"]),
+                    "ad_span": int(meta["ad_span"]),
+                    "resolution": meta["res"],
+                    "bins": int(meta["bins"]),
+                    "range_scale": int(meta["range"]),
+                    "barrido_id": int(bid),
+                    "duracion_s": duracion_s,
+                    "cobertura_ang_deg": cobertura_ang,
+                    "n_scans": info["n_scans"],
+                    "ecos_totales": ecos_totales,
+                    "ruido_fondo_ecos": ruido_ecos,
+                    "ruido_fondo_inten_media": ruido_med,
+                }
 
-            for nombre_obj in OBJETOS_GT:
-                n_obj, int_max, int_med, err_pos = metricas_obj[nombre_obj]
-                snr = round(int_max / (ruido_med + 1.0), 2) if n_obj > 0 else 0.0
-                fila[f"{nombre_obj}_detectado"] = 1 if n_obj >= 2 else 0
-                fila[f"{nombre_obj}_n_ecos"] = n_obj
-                fila[f"{nombre_obj}_inten_max"] = int_max
-                fila[f"{nombre_obj}_inten_media"] = int_med
-                fila[f"{nombre_obj}_error_pos_m"] = err_pos
-                fila[f"{nombre_obj}_snr"] = snr
+                for nombre_obj in OBJETOS_GT:
+                    n_obj, int_max, int_med, err_pos = metricas_obj[nombre_obj]
+                    snr = round(int_max / (ruido_med + 1.0), 2) if n_obj > 0 else 0.0
+                    fila[f"{nombre_obj}_detectado"] = 1 if n_obj >= MIN_ECOS_POR_BARRIDO else 0
+                    fila[f"{nombre_obj}_n_ecos"] = n_obj
+                    fila[f"{nombre_obj}_inten_max"] = int_max
+                    fila[f"{nombre_obj}_inten_media"] = int_med
+                    fila[f"{nombre_obj}_error_pos_m"] = err_pos
+                    fila[f"{nombre_obj}_snr"] = snr
 
-            writer.writerow(fila)
+                writer.writerow(fila)
 
             if i % 50 == 0 or i == total:
-                print(f"[{i}/{total}] Procesado {ruta_bag.name} | Ecos útiles: {ecos_totales}")
+                print(f"[{i}/{total}] Procesado {ruta_bag.name} | Barridos válidos: {len(barridos_validos)}/{len(info_barridos)}")
 
     print(f"\n=== ANÁLISIS COMPLETADO ===")
     print(f"Resultados guardados en: {csv_salida.resolve()}")
