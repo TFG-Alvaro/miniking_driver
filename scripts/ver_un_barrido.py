@@ -109,9 +109,9 @@ fig, ax = plt.subplots(figsize=(9, 6))
 x_ext, y_ext = poligono_piscina.exterior.xy
 ax.plot(x_ext, y_ext, "k-", linewidth=2, label="Pared piscina (A-P)")
 
-zona_util = poligono_piscina.buffer(-0.10)
+zona_util = poligono_piscina.buffer(-0.15)
 x_int, y_int = zona_util.exterior.xy
-ax.plot(x_int, y_int, "b--", linewidth=1.1, label="Zona útil agua (-0.10 m)")
+ax.plot(x_int, y_int, "b--", linewidth=1.1, label="Zona útil agua (-0.15 m)")
 
 for nombre, (px, py) in POSTES_PISCINA.items():
     ax.text(px * 1.05, py * 1.05, nombre, fontsize=8, fontweight="bold", ha="center", va="center")
@@ -124,6 +124,10 @@ ax.scatter([SONAR_X], [SONAR_Y], c="red", marker="^", s=140, zorder=5, label=f"S
 ax.scatter([BARRA_F[0]], [BARRA_F[1]], c="lime", marker="X", s=160, edgecolors="black", zorder=5, label="Barra F (GT)")
 ax.scatter([BOYA[0]], [BOYA[1]], c="cyan", marker="X", s=160, edgecolors="black", zorder=5, label="Boya (GT)")
 
+# dibujo los circulos GT para ver qué ecos entran dentro
+ax.add_patch(plt.Circle(BARRA_F, 0.25, color="lime", fill=False, linestyle="--", linewidth=1.2, label="ROI 0.25 m"))
+ax.add_patch(plt.Circle(BOYA, 0.25, color="cyan", fill=False, linestyle="--", linewidth=1.2))
+
 ax.set_aspect("equal")
 ax.set_xlabel("X - Largo piscina (m)")
 ax.set_ylabel("Y - Ancho piscina (m)")
@@ -131,4 +135,6 @@ ax.grid(True, alpha=0.3)
 ax.legend(loc="upper left", fontsize=8)
 ax.set_title(f"Barrido #{BARRIDO_A_VER} | {ruta_bag.name}")
 plt.tight_layout()
+#guargo la imagen para comprobar
+plt.savefig(f"./resultados/barrido_{BARRIDO_A_VER}_{ruta_bag.stem}.png", dpi=200)
 plt.show()
