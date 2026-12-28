@@ -1,5 +1,6 @@
 #include <ros/ros.h>
 #include <sensor_msgs/LaserScan.h>
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -40,7 +41,8 @@ int main(int argc, char** argv) {
     pnh.param<double>("duracion", duracion, 0.0);
     pnh.param<int>("gain", gain, 45);
     pnh.param<int>("ad_low", ad_low, 20);
-    pnh.param<int>("ad_span", ad_span, 180);
+    // Corregido: en dB (rango tipico del manual: 9-25 dB)
+    pnh.param<int>("ad_span", ad_span, 18);
     pnh.param<double>("vos", vos, 1482.0);
     pnh.param<int>("range_scale", range_scale, 2);
     pnh.param<double>("range_min", range_min, 0.05);
@@ -53,6 +55,16 @@ int main(int argc, char** argv) {
     pnh.param<std::string>("frame_id", frame_id, "sonar_link");
     pnh.param<std::string>("scan_topic", scan_topic, "/sonar/scan");
     pnh.param<bool>("verbose", verbose, false);
+
+    // Proteccion contra overflow en libminiking (espera [0, 80] dB)
+    if (ad_span < 0 || ad_span > 80) {
+        ROS_ERROR("ad_span (%d) fuera de rango [0, 80] dB. Recortando.", ad_span);
+        ad_span = std::max(0, std::min(80, ad_span));
+    }
+    if (ad_low < 0 || ad_low > 80) {
+        ROS_ERROR("ad_low (%d) fuera de rango [0, 80] dB. Recortando.", ad_low);
+        ad_low = std::max(0, std::min(80, ad_low));
+    }
 
     ros::Publisher scan_pub = nh.advertise<sensor_msgs::LaserScan>(scan_topic, 10);
 
@@ -82,11 +94,16 @@ int main(int argc, char** argv) {
 
     sonar.updateConfig();
 
-    double vos_factor = vos / 1500.0;
-    double effective_range_max = static_cast<double>(range_scale) * vos_factor;
+    // Calculo del ADInterval redondeado (entero) y paso de rango real
+    // Formula: r_i = (i + 0.5) * ADInterval * 640e-9 * vos / 2.0
+    double r_step_nominal = static_cast<double>(range_scale) / static_cast<double>(bins);
+    int ad_interval = static_cast<int>(std::round((r_step_nominal * 2.0) / (640e-9 * vos)));
+    if (ad_interval < 1) ad_interval = 1;
+    double r_step = static_cast<double>(ad_interval) * 640e-9 * vos / 2.0;
+    double effective_range_max = static_cast<double>(bins) * r_step;
 
-    ROS_INFO("Configuracion aplicada -> Rango efectivo: %.2fm | Gain: %d%% | Sector: [%.1f deg a %.1f deg]",
-             effective_range_max, gain, left_lim_deg, right_lim_deg);
+    ROS_INFO("Configuracion aplicada -> Rango efectivo: %.2fm | ADInterval: %d | Gain: %d%% | ADSpan: %d dB | ADLow: %d dB | Sector: [%.1f deg a %.1f deg]",
+             effective_range_max, ad_interval, gain, ad_span, ad_low, left_lim_deg, right_lim_deg);
 
     ros::Time start_time = ros::Time::now();
 
@@ -108,7 +125,7 @@ int main(int argc, char** argv) {
                 scan_msg.header.frame_id = frame_id;
 
                 scan_msg.range_min = static_cast<float>(range_min);
-                scan_msg.range_max = static_cast<float>(effective_range_max);
+                scan_msg.range_max = static_cast<float>(num_bins * r_step);
 
                 scan_msg.angle_min = static_cast<float>(angle_rad);
                 scan_msg.angle_max = static_cast<float>(angle_rad);
@@ -117,9 +134,8 @@ int main(int argc, char** argv) {
                 scan_msg.ranges.resize(num_bins);
                 scan_msg.intensities.resize(num_bins);
 
-                double r_step = (effective_range_max - range_min) / static_cast<double>(num_bins);
                 for (int i = 0; i < num_bins; ++i) {
-                    scan_msg.ranges[i] = static_cast<float>(range_min + i * r_step);
+                    scan_msg.ranges[i] = static_cast<float>((i + 0.5) * r_step);
                     scan_msg.intensities[i] = static_cast<float>(raw_data[i]);
                 }
 
