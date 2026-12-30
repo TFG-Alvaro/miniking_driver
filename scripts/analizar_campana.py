@@ -30,15 +30,17 @@ BASE_BAGS = Path("../bags")
 CARPETA_SALIDA = Path("./resultados")
 
 # --- FILTRO DE AD_SPAN ---
-# Campaña antigua (bug de unidades): usar solo los 360 bags válidos con sp100
-FILTRAR_AD_SPAN = 100
-# Próxima campaña (descomentar cuando ya esté grabada sin bugs):
-# FILTRAR_AD_SPAN = None
+# En modo 8-bit se pueden procesar los 1.080 bags completos
+FILTRAR_AD_SPAN = None
+
+# --- CORRECCIÓN DE ÁNGULOS PARA CAMPAÑA ANTIGUA (bug de gradianes) ---
+# Para la próxima campaña (ya grabada con miniking_node.cpp corregido), pon False
+CORREGIR_ANGULOS_ANTIGUOS = True
 
 # Pose del sonar (Modo "1_CABLE" o "2_CABLES")
 MODO_POSE = "1_CABLE"
 if MODO_POSE == "1_CABLE":
-    SONAR_X, SONAR_Y, YAW_DEG = pose_desde_un_cable("A", 1.050, "B", 0.930, yaw_deg=0.0)
+    SONAR_X, SONAR_Y, YAW_DEG = pose_desde_un_cable("A", 1.050, "B", 0.930, yaw_deg=10.0)
 else:
     SONAR_X, SONAR_Y, YAW_DEG = pose_desde_dos_cables("A", 1.080, "B", 1.040, 1.050, 0.930)
 
@@ -52,10 +54,12 @@ OBJETOS_GT = {
 R_MIN_RINGING = 0.65         # Descarta ecos a menos de 0.65 m (ringing del soporte/transductor)
 R_MAX_UTIL = 3.00            # Descarta rebotes múltiples más allá de 3.00 m
 MARGEN_PARED = 0.15          # Recorte de pared de 15 cm
-UMBRAL_INTENSIDAD = 25.0     # Filtra ruido acústico de fondo muy bajo
+UMBRAL_INTENSIDAD = 25.0     # Umbral para contar ecos candidatos (NO se usa para la mediana del fondo)
 RADIO_ROI_OBJETO = 0.25      # Radio (m) alrededor de cada objeto GT para asociar ecos
 MIN_COBERTURA_ANG_DEG = 90.0 # Mínimo arco (grados) para considerar un barrido "completo"
 MIN_ECOS_POR_BARRIDO = 2     # Mínimo de ecos en un barrido para contar como detectado
+
+ESCALA_DB = 80.0 / 255.0     # Conversión de cuentas 0-255 a dB reales (0-80 dB)
 
 PATRON_NOMBRE = re.compile(
     r"piscina_(?P<idx>\d+)_g(?P<gain>\d+)_low(?P<ad_low>\d+)_sp(?P<ad_span>\d+)_"
@@ -91,9 +95,9 @@ def seleccionar_campana():
 
 
 def procesar_un_bag(ruta_bag, zona_preparada):
-    xs, ys, intens = [], [], []
+    # Guardamos TODAS las muestras en rango/zona (incluidas inten <= 25) para la mediana del fondo
+    xs, ys, intens, bids = [], [], [], []
     n_scans = 0
-    bids = []
     info_barridos = {}
     t0 = None
     barrido_id = 0
@@ -112,6 +116,9 @@ def procesar_un_bag(ruta_bag, zona_preparada):
             msg = reader.deserialize(rawdata, conn.msgtype)
             r = np.asarray(msg.ranges, dtype=np.float32)
             ang_deg = np.degrees(msg.angle_min + np.arange(len(r)) * msg.angle_increment)
+            if CORREGIR_ANGULOS_ANTIGUOS:
+                ang_deg = ang_deg / 0.9 + 20.0
+
             inten = (
                 np.asarray(msg.intensities, dtype=np.float32)
                 if len(msg.intensities) == len(r)
@@ -140,7 +147,8 @@ def procesar_un_bag(ruta_bag, zona_preparada):
             b["ang_min"] = min(b["ang_min"], ang_centro)
             b["ang_max"] = max(b["ang_max"], ang_centro)
 
-            valido = (r > R_MIN_RINGING) & (r < R_MAX_UTIL) & np.isfinite(r) & (inten > UMBRAL_INTENSIDAD)
+            # Sin filtro por UMBRAL_INTENSIDAD aquí: conservamos todas las muestras para el fondo
+            valido = (r > R_MIN_RINGING) & (r < R_MAX_UTIL) & np.isfinite(r)
             for ri, ai, ii in zip(r[valido], ang_deg[valido], inten[valido]):
                 xp, yp = polar_a_piscina(float(ri), -float(ai), SONAR_X, SONAR_Y, YAW_DEG)
                 if zona_preparada.contains(Point(xp, yp)):
@@ -175,6 +183,7 @@ def main():
 
     print(f"=== ANALIZANDO CAMPAÑA: {ruta_campana.name} ({len(archivos_bag)} archivos) ===")
     print(f"Filtro ad_span: {FILTRAR_AD_SPAN if FILTRAR_AD_SPAN is not None else 'Ninguno (todos)'}")
+    print(f"Corrección ángulos antiguos: {CORREGIR_ANGULOS_ANTIGUOS}")
     print(f"Pose Sonar: ({SONAR_X:.3f}, {SONAR_Y:.3f}, {YAW_DEG:.1f}°) | Margen pared: {MARGEN_PARED} m")
     print(f"Objetos GT: {OBJETOS_GT if OBJETOS_GT else 'Ninguno (piscina vacía)'}\n")
 
@@ -219,35 +228,38 @@ def main():
 
             for bid in barridos_validos:
                 mask = (bids == bid)
-                ecos_totales = int(np.sum(mask))
+                n_muestras = int(np.sum(mask))
 
-                # Ya NO se descartan barridos con < MIN_ECOS_POR_BARRIDO ecos:
-                # se registran en el CSV como no detectados (detectado = 0).
-                xb = xs[mask] if ecos_totales > 0 else np.array([], dtype=np.float32)
-                yb = ys[mask] if ecos_totales > 0 else np.array([], dtype=np.float32)
-                ib = intens[mask] if ecos_totales > 0 else np.array([], dtype=np.float32)
+                xb = xs[mask] if n_muestras > 0 else np.array([], dtype=np.float32)
+                yb = ys[mask] if n_muestras > 0 else np.array([], dtype=np.float32)
+                ib = intens[mask] if n_muestras > 0 else np.array([], dtype=np.float32)
+
+                # Ecos sobre el umbral de intensidad (solo para detección/conteo)
+                mask_eco = (ib > UMBRAL_INTENSIDAD) if n_muestras > 0 else np.array([], dtype=bool)
+                ecos_totales = int(np.sum(mask_eco))
 
                 info = info_barridos[bid]
                 duracion_s = round(info["t_fin"] - info["t_ini"], 2)
                 cobertura_ang = round(info["ang_max"] - info["ang_min"], 1)
 
-                mascara_objetos = np.zeros(ecos_totales, dtype=bool)
+                mascara_objetos_todas = np.zeros(n_muestras, dtype=bool)
                 metricas_obj = {}
 
                 for nombre_obj, (ox, oy) in OBJETOS_GT.items():
-                    if ecos_totales > 0:
+                    if n_muestras > 0:
                         distancias = np.hypot(xb - ox, yb - oy)
-                        en_roi = distancias <= RADIO_ROI_OBJETO
-                        mascara_objetos |= en_roi
-                        n_obj = int(np.sum(en_roi))
+                        en_roi_todas = distancias <= RADIO_ROI_OBJETO
+                        mascara_objetos_todas |= en_roi_todas
+                        en_roi_eco = en_roi_todas & mask_eco
+                        n_obj = int(np.sum(en_roi_eco))
                     else:
-                        en_roi = np.array([], dtype=bool)
+                        en_roi_eco = np.array([], dtype=bool)
                         n_obj = 0
 
                     if n_obj > 0:
-                        int_obj = ib[en_roi]
-                        x_est = float(np.average(xb[en_roi], weights=int_obj))
-                        y_est = float(np.average(yb[en_roi], weights=int_obj))
+                        int_obj = ib[en_roi_eco]
+                        x_est = float(np.average(xb[en_roi_eco], weights=int_obj))
+                        y_est = float(np.average(yb[en_roi_eco], weights=int_obj))
                         err_pos = round(float(np.hypot(x_est - ox, y_est - oy)), 4)
                         int_max = round(float(np.max(int_obj)), 2)
                         int_med = round(float(np.mean(int_obj)), 2)
@@ -256,7 +268,8 @@ def main():
 
                     metricas_obj[nombre_obj] = (n_obj, int_max, int_med, err_pos)
 
-                int_ruido = ib[~mascara_objetos] if ecos_totales > 0 else np.array([], dtype=np.float32)
+                # Mediana y p95 del fondo con TODAS las muestras fuera de los ROIs (incluidas inten <= 25)
+                int_ruido = ib[~mascara_objetos_todas] if n_muestras > 0 else np.array([], dtype=np.float32)
                 ruido_ecos = int(len(int_ruido))
                 ruido_mediana = round(float(np.median(int_ruido)), 2) if ruido_ecos > 0 else 0.0
                 ruido_p95 = round(float(np.percentile(int_ruido, 95)), 2) if ruido_ecos > 0 else 0.0
@@ -282,8 +295,8 @@ def main():
 
                 for nombre_obj in OBJETOS_GT:
                     n_obj, int_max, int_med, err_pos = metricas_obj[nombre_obj]
-                    # SNR como diferencia en dB (intensidad - mediana del ruido)
-                    snr_db = round(int_max - ruido_mediana, 2) if n_obj > 0 else 0.0
+                    # SNR en dB reales: escala 0-255 -> 0-80 dB
+                    snr_db = round((int_max - ruido_mediana) * ESCALA_DB, 2) if n_obj > 0 else 0.0
                     fila[f"{nombre_obj}_detectado"] = 1 if n_obj >= MIN_ECOS_POR_BARRIDO else 0
                     fila[f"{nombre_obj}_n_ecos"] = n_obj
                     fila[f"{nombre_obj}_inten_max"] = int_max

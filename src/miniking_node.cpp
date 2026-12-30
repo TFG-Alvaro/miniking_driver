@@ -5,17 +5,17 @@
 #include <string>
 #include <vector>
 #include "MiniKing.h"
-
-int degToGradians(double deg) {
-    double grad = 200.0 + (deg * 400.0 / 360.0);
-    while (grad < 0.0) grad += 400.0;
-    while (grad >= 400.0) grad -= 400.0;
-    return static_cast<int>(std::round(grad));
+//Sonar trabaja n grados centrados en 180º
+int degToSonarDeg(double deg) {
+    double sonar_deg = 180.0 + deg;
+    while (sonar_deg < 0.0) sonar_deg += 360.0;
+    while (sonar_deg >= 360.0) sonar_deg -= 360.0;
+    return static_cast<int>(std::round(sonar_deg));
 }
-
-double gradiansToRosRad(float sonar_pos_grad) {
-    double diff_grad = static_cast<double>(sonar_pos_grad) - 200.0;
-    return diff_grad * (M_PI / 200.0);
+//getPosition devuelve grados centrados en 180º, se pasa a radianes centrados en 0
+double sonarDegToRosRad(float sonar_pos_deg) {
+    double diff_deg = static_cast<double>(sonar_pos_deg) - 180.0;
+    return diff_deg * (M_PI / 180.0);
 }
 
 Resolution parseResolution(const std::string& res_str) {
@@ -86,18 +86,20 @@ int main(int argc, char** argv) {
     sonar.setResolution(parseResolution(resolution_str));
     sonar.setContinuous(continuous);
     sonar.setInverted(inverted);
-
-    int left_grad = degToGradians(left_lim_deg);
-    int right_grad = degToGradians(right_lim_deg);
-    sonar.setLeftLim(left_grad);
-    sonar.setRightLim(right_grad);
+    //Limites en grados*
+    int left_deg = degToSonarDeg(left_lim_deg);
+    int right_deg = degToSonarDeg(right_lim_deg);
+    sonar.setLeftLim(left_deg);
+    sonar.setRightLim(right_deg);
 
     sonar.updateConfig();
 
     // Calculo del ADInterval redondeado (entero) y paso de rango real
     // Formula: r_i = (i + 0.5) * ADInterval * 640e-9 * vos / 2.0
+    //ADInterval se calcula usando 1500m/s ya que es el valor que emplea libminiking
+    // Despues de usa vos -> 1482m/s para pasar de tiempo a distancia
     double r_step_nominal = static_cast<double>(range_scale) / static_cast<double>(bins);
-    int ad_interval = static_cast<int>(std::round((r_step_nominal * 2.0) / (640e-9 * vos)));
+    int ad_interval = static_cast<int>(std::round((r_step_nominal * 2.0) / (640e-9 * 1500.0)));
     if (ad_interval < 1) ad_interval = 1;
     double r_step = static_cast<double>(ad_interval) * 640e-9 * vos / 2.0;
     double effective_range_max = static_cast<double>(bins) * r_step;
@@ -117,8 +119,8 @@ int main(int argc, char** argv) {
         if (raw_data != nullptr) {
             int num_bins = sonar.getDataLength();
             if (num_bins > 0) {
-                float pos_grad = sonar.getPosition();
-                double angle_rad = gradiansToRosRad(pos_grad);
+                float pos_deg = sonar.getPosition();
+                double angle_rad = sonarDegToRosRad(pos_deg);
 
                 sensor_msgs::LaserScan scan_msg;
                 scan_msg.header.stamp = ros::Time::now();

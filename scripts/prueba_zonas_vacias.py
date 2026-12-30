@@ -4,7 +4,7 @@ prueba_zonas_vacias.py
 ======================
 Evalúa el criterio de detección en zonas vacías del agua (sin objetos GT)
 para cuantificar la tasa de falsos positivos frente a los objetos de referencia,
-probando distintas combinaciones de MIN_ECOS_DET y umbral de SNR en dB.
+probando distintas combinaciones de MIN_ECOS_DET y umbral de SNR en dB reales.
 """
 
 import re
@@ -21,13 +21,13 @@ from geometria_piscina import (
 )
 
 # --- FILTRO DE AD_SPAN ---
-# Campaña antigua (bug de unidades): usar solo los 360 bags válidos con sp100
-FILTRAR_AD_SPAN = 100
-# Próxima campaña (descomentar cuando ya esté grabada sin bugs):
-# FILTRAR_AD_SPAN = None
+FILTRAR_AD_SPAN = None
+
+# --- CORRECCIÓN DE ÁNGULOS PARA CAMPAÑA ANTIGUA (bug de gradianes) ---
+CORREGIR_ANGULOS_ANTIGUOS = True
 
 # Pose del sonar y Ground Truth
-SONAR_X, SONAR_Y, YAW_DEG = pose_desde_un_cable("A", 1.050, "B", 0.930, yaw_deg=0.0)
+SONAR_X, SONAR_Y, YAW_DEG = pose_desde_un_cable("A", 1.050, "B", 0.930, yaw_deg=10.0)
 OBJETOS_GT = {
     # "Barra_F": (2.350, 0.392),  # Excluida en campaña antigua (a ~18 cm de la pared)
     "Boya":    (1.955, -0.250),
@@ -37,8 +37,10 @@ OBJETOS_GT = {
 MARGEN_PARED = 0.15
 RADIO_ROI = 0.25
 R_MIN, R_MAX = 0.65, 3.0
-MIN_ECOS_DET = 1      # Base permisiva para guardar todos los datos antes de barrer umbrales
-UMBRAL_INTEN = 25.0   # Mismo umbral visual que ver_un_barrido.py
+MIN_ECOS_DET = 1             # Base permisiva para guardar todos los datos antes de barrer umbrales
+UMBRAL_INTEN = 25.0          # Umbral para contar ecos candidatos (NO para la mediana del fondo)
+MIN_COBERTURA_ANG_DEG = 90.0 # Solo barridos completos (igual que analizar_campana.py)
+ESCALA_DB = 80.0 / 255.0     # Conversión de cuentas 0-255 a dB reales (0-80 dB)
 
 # Zonas de agua vacía (dentro de la zona barrida y lejos de paredes y objetos GT)
 ZONAS_VACIAS = {
@@ -50,7 +52,6 @@ ZONAS_VACIAS = {
     "Vacia_6": (1.60, -0.50),
 }
 
-# Pon None para procesar todos los .bag de la campaña (tras aplicar FILTRAR_AD_SPAN)
 LIMITE_BAGS = None
 
 
@@ -69,12 +70,12 @@ def evaluar_roi(pts_x, pts_y, pts_i, centro, fondo_mediana):
     if len(pts_x) == 0:
         return 0, 0, 0.0, 0.0
     dist = np.hypot(pts_x - centro[0], pts_y - centro[1])
-    en_roi = dist <= RADIO_ROI
+    en_roi = (dist <= RADIO_ROI) & (pts_i > UMBRAL_INTEN)
     n_ecos = int(np.sum(en_roi))
     if n_ecos >= MIN_ECOS_DET:
         inten_max = float(np.max(pts_i[en_roi]))
-        # SNR como diferencia en dB (intensidad - mediana del fondo)
-        snr_db = inten_max - fondo_mediana
+        # SNR en dB reales (0-255 -> 0-80 dB)
+        snr_db = (inten_max - fondo_mediana) * ESCALA_DB
         return 1, n_ecos, inten_max, snr_db
     return 0, n_ecos, 0.0, 0.0
 
@@ -102,6 +103,7 @@ def main():
         sentido_prev = None
         ang_prev = None
         por_barrido = {}
+        info_barridos = {}
 
         with AnyReader([ruta_bag]) as reader:
             for conn, _, rawdata in reader.messages():
@@ -110,6 +112,9 @@ def main():
                 msg = reader.deserialize(rawdata, conn.msgtype)
                 r = np.asarray(msg.ranges, dtype=np.float32)
                 ang_deg = np.degrees(msg.angle_min + np.arange(len(r)) * msg.angle_increment)
+                if CORREGIR_ANGULOS_ANTIGUOS:
+                    ang_deg = ang_deg / 0.9 + 20.0
+
                 inten = (
                     np.asarray(msg.intensities, dtype=np.float32)
                     if len(msg.intensities) == len(r)
@@ -128,8 +133,13 @@ def main():
 
                 if barrido_id not in por_barrido:
                     por_barrido[barrido_id] = []
+                    info_barridos[barrido_id] = {"ang_min": ang_centro, "ang_max": ang_centro}
+                else:
+                    info_barridos[barrido_id]["ang_min"] = min(info_barridos[barrido_id]["ang_min"], ang_centro)
+                    info_barridos[barrido_id]["ang_max"] = max(info_barridos[barrido_id]["ang_max"], ang_centro)
 
-                valido = (r > R_MIN) & (r < R_MAX) & np.isfinite(r) & (inten > UMBRAL_INTEN)
+                # Sin filtro por UMBRAL_INTEN aquí: guardamos todas las muestras para la mediana del fondo
+                valido = (r > R_MIN) & (r < R_MAX) & np.isfinite(r)
                 if not np.any(valido):
                     continue
 
@@ -138,8 +148,12 @@ def main():
                     if minx <= xp <= maxx and miny <= yp <= maxy and zona_util_prep.contains(Point(xp, yp)):
                         por_barrido[barrido_id].append((xp, yp, float(ii)))
 
-        # Evaluar todos los barridos detectados (sin descartar los de pocos ecos)
+        # Evaluar solo barridos completos (arco >= MIN_COBERTURA_ANG_DEG)
         for bid, pts in por_barrido.items():
+            info = info_barridos[bid]
+            if (info["ang_max"] - info["ang_min"]) < MIN_COBERTURA_ANG_DEG:
+                continue
+
             if len(pts) > 0:
                 arr = np.asarray(pts, dtype=np.float32)
                 xs, ys, is_ = arr[:, 0], arr[:, 1], arr[:, 2]
@@ -177,11 +191,11 @@ def main():
             print(f"[{procesados} procesados | {k}/{len(bags)}] {ruta_bag.name}")
 
     df = pd.DataFrame(filas)
-    print(f"\nTotal barridos evaluados: {len(df)} (de {procesados} bags)")
+    print(f"\nTotal barridos completos evaluados: {len(df)} (de {procesados} bags)")
     if len(df) == 0:
         return
 
-    print("\n=== BARRIDO DE UMBRALES (GT vs FALSOS POSITIVOS, SNR en dB) ===")
+    print("\n=== BARRIDO DE UMBRALES (GT vs FALSOS POSITIVOS, SNR en dB reales) ===")
     zonas_v = list(ZONAS_VACIAS.keys())
     resultados = []
     for min_ecos in [1, 3, 5]:

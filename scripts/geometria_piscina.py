@@ -44,6 +44,10 @@ SEPARACION_CABLES = 0.140       # 7 cm del mástil central a cada cable (14 cm e
 DIST_CABLE_FIN_SONAR = 0.200    # 20 cm desde cable mas cercano al sonar hasta el extremo final del cabezal
 OFFSET_CENTRO_ACUSTICO = 0.030  # ~3 cm hacia atrás desde la punta hasta el centro del transductor
 DIST_CABLE_CABEZAL = DIST_CABLE_FIN_SONAR - OFFSET_CENTRO_ACUSTICO  # 0.170 m
+# Para calibrar el offset que se producia al introducir la estructura en el agua en la campaña dic-2026 se crearon (ver_boya_g80.py y test_dist0.png)
+# de esa manera se compensa el r_min=0.05m del driver y el desfase residual de posicionamiento al introduci la estructura con grua en el agua
+OFFSET_CALIBRACION = -0.170
+DIST_CABLE_CABEZAL_EFECTIVA = DIST_CABLE_CABEZAL + OFFSET_CALIBRACION #
 
 
 # =============================================================================
@@ -78,7 +82,7 @@ def triangular_desde_postes(poste1, dist1, poste2, dist2):
 
 
 def pose_desde_un_cable(poste1, dist1_del, poste2, dist2_del, yaw_deg,
-                        dist_cabezal=DIST_CABLE_CABEZAL):
+                        dist_cabezal=DIST_CABLE_CABEZAL_EFECTIVA):
     """
     CASO 1: Calcula (sonar_x, sonar_y, yaw_deg) conociendo la distancia de dos
     postes al cable delantero y la orientación conocida yaw_deg.
@@ -91,7 +95,7 @@ def pose_desde_un_cable(poste1, dist1_del, poste2, dist2_del, yaw_deg,
 
 
 def pose_desde_dos_cables(poste1, dist1_tras, poste2, dist2_tras,
-                          dist1_del, dist2_del, dist_cabezal=DIST_CABLE_CABEZAL):
+                          dist1_del, dist2_del, dist_cabezal=DIST_CABLE_CABEZAL_EFECTIVA):
     """
     CASO 2: Calcula automáticamente la posición y el ángulo yaw_deg triangulando
     tanto el cable trasero como el cable delantero desde los mismos dos postes.
